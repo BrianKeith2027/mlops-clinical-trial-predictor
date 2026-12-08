@@ -1,33 +1,61 @@
 # 🧬 MLOps Clinical Trial Predictor
 
-An end-to-end **MLOps pipeline** for predicting clinical trial outcomes (success/failure) in the pharmaceutical and life sciences domain. Features **FastAPI** model serving, **MLflow** experiment tracking, **Docker** containerization, **GitHub Actions** CI/CD, and a **Streamlit** demo interface.
+An MLOps pipeline for predicting clinical trial outcomes (success or failure) from trial
+metadata, on synthetic data: an XGBoost training script tracked in MLflow, a FastAPI
+service that serves the model and labels its own fallbacks, a Streamlit demo, Docker
+Compose for the three services, and a GitHub Actions pipeline that lints, tests, scans,
+and builds the container.
 
-> ### 📍 Project Status — In Active Development
+> ### 📍 Project status: in active development
 >
-> **Committed so far:** `.github/workflows/ci.yml`, `Dockerfile`, `docker-compose.yml`, `src/api/main.py`, `src/app/demo.py`, `src/model/train.py`
+> **Committed and working:** `src/model/train.py` (XGBoost training with stratified
+> 5-fold CV, MLflow logging, synthetic data generation when no dataset is present), `src/api/main.py` (FastAPI with `/predict`, `/health`,
+> `/model-info`; SHAP explanations when a model is loaded, clearly labelled heuristic
+> fallback when it is not), `src/app/demo.py` (Streamlit), `Dockerfile`,
+> `docker-compose.yml`, `.github/workflows/ci.yml`, `tests/test_api.py` (18 tests),
+> `conftest.py`.
 >
-> **Still to be implemented:** `model_config.yaml`, `logging_config.yaml`, `__init__.py`, `generate_synthetic.py`, `preprocess.py`, `validate.py`, `predict.py`, `explain.py`, `registry.py`, `schemas.py`, `middleware.py`, `test_model.py`, `test_api.py`, `test_data.py`, `conftest.py`, `01_eda.ipynb`, `02_model_experiments.ipynb`, `github/workflows/ci.yml`
+> **Not yet built:** hyperparameter search, data-validation gate, model registry
+> helpers, config files, EDA and experiment notebooks, model and data test modules.
+> The Roadmap at the end lists each one.
 >
-> The architecture, setup, and usage sections below describe the target design for this project. Components listed as still to be implemented are tracked in the Roadmap at the end of this README — some setup or usage commands will not run until those land.
+> **Known gap, and the first roadmap item:** `train.py` and the API do not yet share a
+> feature contract. Training engineers its own features (encoded area, molecule type,
+> enrollment per site, complexity score, and so on) and saves an XGBoost `model.json`;
+> the API expects a 10-field input and loads a `.joblib` that nothing writes yet. Until
+> the shared contract lands, the API serves its labelled heuristic fallback. No trained
+> model is committed and this README states no metrics.
 
 ## 📋 Overview
 
-Clinical trials are expensive, time-consuming, and have historically high failure rates — roughly 90% of drug candidates that enter Phase I never reach FDA approval. This project applies machine learning to clinical trial metadata (phase, therapeutic area, sponsor type, enrollment size, trial design, endpoint type) to predict the probability of trial success, enabling pharmaceutical teams to prioritize resources toward higher-probability programs.
+Clinical trials are expensive, long, and fail often: most drug candidates that enter
+Phase I never reach approval. This project applies machine learning to trial metadata
+(phase, therapeutic area, sponsor type, enrollment, trial design, endpoint type, site
+count, duration, biomarker use, prior-phase success) to estimate the probability of trial
+success, so a portfolio team can prioritize attention toward higher-probability programs.
 
-**End Use:** Pharmaceutical data science teams and clinical operations analysts use this tool to score incoming trial protocols, flag high-risk studies early, and support portfolio-level investment decisions — all served through a production REST API or an interactive Streamlit dashboard.
+**Intended end use:** pharmaceutical data science and clinical operations teams scoring
+incoming protocols, flagging high-risk studies early, and supporting portfolio-level
+decisions through a REST API or a dashboard. Everything here runs on synthetic data
+shaped like ClinicalTrials.gov metadata; nothing is trained on or evaluated against real
+trial records.
 
-## 🎯 Key Features
+## 🎯 What is in the box
 
-| Feature | Description |
-|---------|-------------|
-| **XGBoost Classifier** | Gradient-boosted model trained on clinical trial features with SHAP explainability |
-| **FastAPI Serving** | Production REST API with `/predict`, `/health`, and `/model-info` endpoints |
-| **MLflow Tracking** | Full experiment tracking — parameters, metrics, artifacts, and model registry |
-| **Docker Deployment** | Multi-service `docker-compose` stack (API + MLflow + Streamlit) |
-| **GitHub Actions CI/CD** | Automated testing, linting, and Docker image builds on every push |
-| **Streamlit Demo** | Interactive front-end for non-technical stakeholders to explore predictions |
-| **SHAP Explainability** | Feature importance and force plots for every prediction |
-| **Data Validation** | Pydantic schemas + Great Expectations data quality checks |
+| Component | Status | Notes |
+|---|---|---|
+| XGBoost classifier with stratified k-fold CV | built | `src/model/train.py`; metrics logged to MLflow, model saved to `models/model.json` |
+| MLflow experiment tracking | built | parameters, metrics, and model artifact logged per run |
+| FastAPI serving: `/predict`, `/health`, `/model-info` | built | response reports `model_version` and `explanation_method`; fallbacks are labelled, never silent |
+| SHAP explanations per prediction | built | `TreeExplainer` when a model is loaded; heuristic top factors otherwise, labelled `heuristic-fallback` |
+| Streamlit demo | built | overview, single prediction, analytics, portfolio pages |
+| Docker Compose: API + MLflow + Streamlit | built | `docker-compose.yml` |
+| CI: lint, tests with coverage, Bandit scan, Docker build with health check | built | `.github/workflows/ci.yml` |
+| API test suite | built | `tests/test_api.py`, 18 tests, includes the no-unproduced-metrics guarantee |
+| Shared feature contract: train.py artifacts loadable by the API | not built | top roadmap item; API runs on the labelled fallback until then |
+| Hyperparameter search (Optuna) | planned | not wired into `train.py` yet |
+| Data-validation gate (Great Expectations or Pandera) | planned | Pydantic validates API input today |
+| Model registry helpers, config files, notebooks | planned | see Roadmap |
 
 ## 🏗️ Architecture
 
@@ -38,325 +66,191 @@ Clinical trials are expensive, time-consuming, and have historically high failur
 │                                                                         │
 │  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐              │
 │  │  📥 DATA      │    │  🧠 TRAIN     │    │  📦 REGISTRY  │              │
-│  │              │    │              │    │              │              │
-│  │  Ingest &    │───▶│  XGBoost +   │───▶│  MLflow      │              │
-│  │  Validate    │    │  HPO Tuning  │    │  Model Store │              │
-│  │              │    │              │    │              │              │
+│  │  Synthetic   │───▶│  XGBoost +   │───▶│  MLflow      │              │
+│  │  or CSV      │    │  5-fold CV   │    │  run + model │              │
 │  └──────────────┘    └──────────────┘    └──────┬───────┘              │
-│                                                  │                      │
 │                                                  ▼                      │
 │                                        ┌──────────────────┐            │
 │                                        │  🚀 SERVE         │            │
 │                                        │  FastAPI + Docker │            │
 │                                        └────────┬─────────┘            │
-│                                                  │                      │
 │                              ┌───────────────────┼───────────────┐     │
 │                              ▼                   ▼               ▼     │
 │                     ┌──────────────┐   ┌──────────────┐ ┌────────────┐│
 │                     │  /predict    │   │  /health     │ │ Streamlit  ││
-│                     │  REST API    │   │  Monitoring  │ │ Demo UI    ││
+│                     │  + SHAP      │   │  /model-info │ │ Demo UI    ││
 │                     └──────────────┘   └──────────────┘ └────────────┘│
 │                                                                         │
 │  ┌──────────────────────────────────────────────────────────────────┐  │
-│  │  🔄 CI/CD — GitHub Actions                                       │  │
-│  │  Lint → Test → Build Docker → Push to Registry                   │  │
+│  │  🔄 CI: GitHub Actions                                            │  │
+│  │  ruff + mypy → pytest (coverage) → bandit → docker build + health │  │
 │  └──────────────────────────────────────────────────────────────────┘  │
-│                                                                         │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-## 🚀 Quick Start
+## 🚀 Quick start
 
 ### Prerequisites
 
 - Python 3.10+
-- - Docker & Docker Compose
-  - - (Optional) MLflow tracking server
-   
-    - ### Local Development
-   
-    - ```bash
-      # Clone the repository
-      git clone https://github.com/BrianKeith2027/mlops-clinical-trial-predictor.git
-      cd mlops-clinical-trial-predictor
+- Docker and Docker Compose (for the three-service stack)
+- Optional: an MLflow tracking server (`MLFLOW_TRACKING_URI`, defaults to `http://localhost:5000`)
 
-      # Create virtual environment
-      python -m venv venv
-      source venv/bin/activate  # Windows: venv\Scripts\activate
+### Local development
 
-      # Install dependencies
-      pip install -r requirements.txt
+```bash
+git clone https://github.com/BrianKeith2027/mlops-clinical-trial-predictor.git
+cd mlops-clinical-trial-predictor
+python -m venv venv && source venv/bin/activate   # Windows: venv\Scripts\activate
+pip install -r requirements.txt
 
-      # Train the model (logs to MLflow)
-      python src/model/train.py
+# Train: generates a synthetic dataset if data/sample/clinical_trials.csv is absent,
+# runs stratified 5-fold CV, saves models/model.json, and logs the run to MLflow.
+python src/model/train.py
 
-      # Start the API server
-      uvicorn src.api.main:app --reload --port 8000
+# Serve. The API runs without a model and returns predictions labelled
+# model_version="mock-fallback" with explanation_method="heuristic-fallback".
+# (It will keep doing so after training until the shared feature contract lands; see status.)
+uvicorn src.api.main:app --reload --port 8000
 
-      # Open the Streamlit demo
-      streamlit run src/app/demo.py
-      ```
+# Demo
+streamlit run src/app/demo.py
 
-      ### Docker Deployment
+# Tests
+pytest -q
+```
 
-      ```bash
-      # Build and run all services
-      docker-compose up --build
+### Docker
 
-      # Services:
-      #   API:      http://localhost:8000
-      #   MLflow:   http://localhost:5000
-      #   Streamlit: http://localhost:8501
-      #   API Docs: http://localhost:8000/docs
-      ```
+```bash
+docker-compose up --build
+# API:        http://localhost:8000   (docs at /docs)
+# MLflow:     http://localhost:5000
+# Streamlit:  http://localhost:8501
+```
 
-      ## 🔌 API Reference
+## 🔌 API
 
-      ### POST `/predict`
+Example request and the shape of the response. Values are illustrative. The API reads
+`model_version`, `auc_roc`, and `training_date` from `models/metrics.json` when that file
+exists; today nothing writes it (see the status block), so these fields are `null` or
+`mock-fallback`.
 
-      Predict clinical trial success probability.
+```bash
+curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -d '{
+  "phase": "Phase III", "therapeutic_area": "Oncology", "sponsor_type": "Industry",
+  "enrollment": 450, "trial_design": "Randomized Controlled", "endpoint_type": "Overall Survival",
+  "num_sites": 85, "duration_months": 36, "has_biomarker": true, "prior_phase_success": true
+}'
+```
 
-      ```bash
-      curl -X POST http://localhost:8000/predict \
-        -H "Content-Type: application/json" \
-        -d '{
-          "phase": "Phase III",
-          "therapeutic_area": "Oncology",
-          "sponsor_type": "Industry",
-          "enrollment": 450,
-          "trial_design": "Randomized Controlled",
-          "endpoint_type": "Overall Survival",
-          "num_sites": 85,
-          "duration_months": 36,
-          "has_biomarker": true,
-          "prior_phase_success": true
-        }'
-      ```
+```json
+{
+  "trial_id": "pred_...",
+  "success_probability": 0.72,
+  "risk_level": "Medium",
+  "top_risk_factors": [{"feature": "therapeutic_area", "impact": -0.15, "direction": "negative"}],
+  "model_version": "<from metrics.json, or mock-fallback>",
+  "explanation_method": "shap | heuristic-fallback",
+  "timestamp": "..."
+}
+```
 
-      **Response:**
+`GET /health` returns `model_loaded` so a consumer can tell a real model from the
+fallback. `GET /model-info` returns training metadata and `auc_roc` from
+`models/metrics.json` when present, otherwise `null` fields. The service never reports a
+metric or an explanation it did not produce; `tests/test_api.py` asserts that.
 
-      ```json
-      {
-        "trial_id": "pred_20260306_143022",
-        "success_probability": 0.72,
-        "risk_level": "Medium",
-        "confidence_interval": [0.65, 0.79],
-        "top_risk_factors": [
-          {"feature": "therapeutic_area", "impact": -0.15, "direction": "negative"},
-          {"feature": "enrollment", "impact": 0.12, "direction": "positive"},
-          {"feature": "has_biomarker", "impact": 0.09, "direction": "positive"}
-        ],
-        "model_version": "1.2.0",
-        "timestamp": "2026-03-06T14:30:22Z"
-      }
-      ```
+## 🧠 Model
 
-      ### GET `/health`
+**Training pipeline** (`src/model/train.py`):
 
-      ```json
-      {"status": "healthy", "model_loaded": true, "version": "1.2.0"}
-      ```
+1. Load `data/sample/clinical_trials.csv` if present; otherwise generate a seeded synthetic dataset (2,500 records) with realistic phase, area, sponsor, enrollment, duration, and outcome relationships
+2. Encode categoricals, build features, split stratified train/test
+3. XGBoost classifier with class-weighted samples; stratified 5-fold cross-validation on AUC-ROC
+4. Evaluate on the held-out split: AUC-ROC, accuracy, precision, recall, F1
+5. Save `models/model.json` and log parameters, metrics, and the model to MLflow (writing `models/metrics.json` and the `.joblib` the API loads is part of the shared-contract work)
 
-      ### GET `/model-info`
+**Performance** is whatever the training run logs to MLflow. It is not stated in this
+README because no model is committed and a number without the run that produced it is
+not a result.
 
-      ```json
-      {
-        "model_type": "XGBoost",
-        "training_date": "2026-03-01",
-        "auc_roc": 0.847,
-        "features": 10,
-        "training_samples": 12500
-      }
-      ```
+**Explainability:** when a model is loaded the API computes SHAP values with a
+`TreeExplainer` and returns the top contributing features per prediction. When it is not,
+the API returns heuristic factors and says so in `explanation_method`.
 
-      ## 🧠 Model Details
+## 📁 Project structure
 
-      ### Training Pipeline
+```
+mlops-clinical-trial-predictor/
+├── .github/workflows/ci.yml       # lint, test, security scan, docker build + health check
+├── Dockerfile
+├── docker-compose.yml             # api + mlflow + streamlit
+├── requirements.txt
+├── conftest.py
+├── src/
+│   ├── model/train.py             # training pipeline with MLflow
+│   ├── api/main.py                # FastAPI service with labelled fallbacks
+│   └── app/demo.py                # Streamlit demo
+├── tests/test_api.py              # 18 tests on the API contract
+├── data/sample/                   # optional CSV input (not committed)
+└── models/                        # model.json created by train.py (not committed)
+```
 
-      The model is an **XGBoost classifier** trained on synthetic clinical trial metadata inspired by ClinicalTrials.gov structure. The pipeline includes:
+## 🛠️ Tech stack
 
-      1. **Data Ingestion** — Load and validate trial records
-      2. 2. **Feature Engineering** — Encode categorical variables, scale numerics, create interaction features
-         3. 3. **Hyperparameter Optimization** — Optuna-based Bayesian search over XGBoost parameters
-            4. 4. **Training & Evaluation** — Stratified k-fold cross-validation with AUC-ROC primary metric
-               5. 5. **Explainability** — SHAP values computed for global and local feature importance
-                  6. 6. **Model Registration** — Best model logged to MLflow with signature and input example
-                    
-                     7. ### Performance
-                    
-                     8. | Metric | Score |
-                     9. |--------|-------|
-                     10. | AUC-ROC | 0.847 |
-                     11. | Precision | 0.81 |
-                     12. | Recall | 0.76 |
-                     13. | F1-Score | 0.78 |
-                     14. | Log Loss | 0.42 |
-                    
-                     15. ### Feature Importance (SHAP)
-                    
-                     16. | Rank | Feature | Mean |SHAP| |
-                     17. |------|---------|-----------------|
-                     18. | 1 | `phase` | 0.182 |
-                     19. | 2 | `therapeutic_area` | 0.156 |
-                     20. | 3 | `prior_phase_success` | 0.134 |
-                     21. | 4 | `enrollment` | 0.098 |
-                     22. | 5 | `has_biomarker` | 0.087 |
-                    
-                     23. ## 📁 Project Structure
-                    
-                     24. ```
-                         mlops-clinical-trial-predictor/
-                         │
-                         ├── README.md
-                         ├── requirements.txt
-                         ├── Dockerfile
-                         ├── docker-compose.yml
-                         ├── .gitignore
-                         ├── LICENSE
-                         │
-                         ├── .github/
-                         │   └── workflows/
-                         │       └── ci.yml                  # GitHub Actions CI/CD pipeline
-                         │
-                         ├── config/
-                         │   ├── model_config.yaml           # Model hyperparameters & settings
-                         │   └── logging_config.yaml         # Logging configuration
-                         │
-                         ├── src/
-                         │   ├── __init__.py
-                         │   │
-                         │   ├── data/
-                         │   │   ├── __init__.py
-                         │   │   ├── generate_synthetic.py   # Synthetic trial data generator
-                         │   │   ├── preprocess.py           # Feature engineering pipeline
-                         │   │   └── validate.py             # Great Expectations data checks
-                         │   │
-                         │   ├── model/
-                         │   │   ├── __init__.py
-                         │   │   ├── train.py                # Training pipeline with MLflow
-                         │   │   ├── predict.py              # Inference logic
-                         │   │   ├── explain.py              # SHAP explainability module
-                         │   │   └── registry.py             # MLflow model registry helpers
-                         │   │
-                         │   ├── api/
-                         │   │   ├── __init__.py
-                         │   │   ├── main.py                 # FastAPI application
-                         │   │   ├── schemas.py              # Pydantic request/response models
-                         │   │   └── middleware.py           # Logging & error handling
-                         │   │
-                         │   └── app/
-                         │       └── demo.py                 # Streamlit demo interface
-                         │
-                         ├── tests/
-                         │   ├── __init__.py
-                         │   ├── test_model.py               # Model training & prediction tests
-                         │   ├── test_api.py                 # API endpoint tests
-                         │   ├── test_data.py                # Data validation tests
-                         │   └── conftest.py                 # Shared fixtures
-                         │
-                         ├── notebooks/
-                         │   ├── 01_eda.ipynb                # Exploratory data analysis
-                         │   └── 02_model_experiments.ipynb  # Model comparison experiments
-                         │
-                         ├── data/
-                         │   └── sample/
-                         │       └── clinical_trials.csv     # Sample training data
-                         │
-                         └── models/
-                             └── .gitkeep                    # Trained model artifacts directory
-                         ```
+| Category | Technology |
+|---|---|
+| ML | XGBoost, scikit-learn |
+| Explainability | SHAP |
+| API | FastAPI, Uvicorn, Pydantic |
+| Experiment tracking | MLflow |
+| Containers | Docker, Docker Compose |
+| CI | GitHub Actions: ruff, mypy, pytest + coverage, Bandit |
+| Dashboard | Streamlit, Plotly |
+| Testing | pytest, httpx |
+| Language | Python 3.10+ |
 
-                         ## 🛠️ Tech Stack
+## 🔄 CI
 
-                         | Category | Technology |
-                         |----------|-----------|
-                         | **ML Framework** | XGBoost, scikit-learn, Optuna |
-                         | **Explainability** | SHAP |
-                         | **API Framework** | FastAPI, Uvicorn, Pydantic |
-                         | **Experiment Tracking** | MLflow |
-                         | **Containerization** | Docker, Docker Compose |
-                         | **CI/CD** | GitHub Actions |
-                         | **Dashboard** | Streamlit |
-                         | **Data Validation** | Great Expectations, Pandera |
-                         | **Testing** | pytest, httpx (async API tests) |
-                         | **Language** | Python 3.10+ |
+`.github/workflows/ci.yml` runs on every push and pull request:
 
-                         ## 🐳 Docker Services
+1. **Lint:** `ruff check src/ tests/`; `mypy src/` (advisory, `continue-on-error`)
+2. **Test:** `pytest tests/ --cov=src`, coverage uploaded as an artifact
+3. **Security:** `bandit -r src/`, report uploaded as an artifact
+4. **Docker:** build the image, start the container, `curl /health`, stop
 
-                         ```yaml
-                         services:
-                           api:         # FastAPI prediction service → port 8000
-                           mlflow:      # MLflow tracking UI        → port 5000
-                           streamlit:   # Interactive demo          → port 8501
-                         ```
+## 📈 End-use scenarios
 
-                         ## 🔄 CI/CD Pipeline (GitHub Actions)
-
-                         The `.github/workflows/ci.yml` pipeline runs on every push and PR:
-
-                         1. **Lint** — `ruff` for style, `mypy` for type checking
-                         2. 2. **Test** — `pytest` with coverage report
-                            3. 3. **Build** — Docker image build and validation
-                               4. 4. **Security** — `bandit` for security scanning
-                                 
-                                  5. ## 📈 End-Use Scenarios
-                                 
-                                  6. | Scenario | Who Uses It | How |
-                                  7. |----------|-------------|-----|
-                                  8. | **Trial Risk Scoring** | Clinical Ops Analysts | POST trial params to `/predict`, get success probability |
-                                  9. | **Portfolio Prioritization** | VP of R&D | Batch-score all active trials, rank by predicted success |
-                                  10. | **Protocol Optimization** | Biostatisticians | Adjust trial parameters in Streamlit, see real-time impact |
-                                  11. | **Regulatory Strategy** | Regulatory Affairs | Identify risk factors via SHAP to strengthen submissions |
-                                  12. | **Investment Diligence** | BD&L Teams | Score acquisition targets' pipeline probability |
-                                 
-                                  13. ## 🔮 Future Improvements
-                                 
-                                  14. - Add Kubernetes deployment manifests (Helm chart)
-                                      - - Implement A/B model serving for champion/challenger testing
-                                        - - Add Evidently AI for production data drift monitoring
-                                          - - Integrate real ClinicalTrials.gov API data via ETL pipeline
-                                            - - Build Slack/Teams alerting for model performance degradation
-                                             
-                                              - ## 👤 Author
-                                             
-                                              - **Brian Stratton**
-                                              - Senior Data Engineer | AI/ML Engineer | Doctoral Researcher
-                                             
-                                              - [LinkedIn](https://www.linkedin.com/in/briankstratton/) | [GitHub](https://github.com/BrianKeith2027)
-                                             
-                                              - ## 📄 License
-                                             
-                                              - This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+| Scenario | Who | How |
+|---|---|---|
+| Trial risk scoring | clinical ops analysts | POST trial parameters to `/predict`, read probability and top factors |
+| Portfolio prioritization | R&D leadership | batch-score active trials, rank by predicted success |
+| Protocol what-if | biostatisticians | adjust parameters in Streamlit, see the effect |
+| Submission strategy | regulatory affairs | use SHAP factors to understand which design choices carry risk |
 
 ## 🗺️ Roadmap
 
-**Built**
+**Built:** `src/model/train.py`, `src/api/main.py`, `src/app/demo.py`, `Dockerfile`,
+`docker-compose.yml`, `.github/workflows/ci.yml`, `tests/test_api.py`, `conftest.py`
 
-- [x] `.github/workflows/ci.yml`
-- [x] `Dockerfile`
-- [x] `docker-compose.yml`
-- [x] `src/api/main.py`
-- [x] `src/app/demo.py`
-- [x] `src/model/train.py`
+**Planned, in order:**
 
-**Planned**
+- [ ] Shared feature contract: one `src/model/features.py` used by both `train.py` and the API; `train.py` writes `models/xgb_trial_predictor.joblib` and `models/metrics.json`; an end-to-end test trains, serves, and asserts `model_loaded: true`
+- [ ] `src/model/predict.py` and `src/model/registry.py` (MLflow registry helpers)
+- [ ] Hyperparameter search in `train.py` (Optuna), with the search space in `config/model_config.yaml`
+- [ ] Data-validation gate before training (Great Expectations or Pandera)
+- [ ] `tests/test_model.py` and `tests/test_data.py`
+- [ ] `notebooks/01_eda.ipynb`, `notebooks/02_model_experiments.ipynb`
+- [ ] Drift monitoring on inputs and outcome distribution
+- [ ] ClinicalTrials.gov ETL for a real (de-identified, public) dataset, with the evaluation redone on it
 
-- [ ] `model_config.yaml`
-- [ ] `logging_config.yaml`
-- [ ] `__init__.py`
-- [ ] `generate_synthetic.py`
-- [ ] `preprocess.py`
-- [ ] `validate.py`
-- [ ] `predict.py`
-- [ ] `explain.py`
-- [ ] `registry.py`
-- [ ] `schemas.py`
-- [ ] `middleware.py`
-- [ ] `test_model.py`
-- [ ] `test_api.py`
-- [ ] `test_data.py`
-- [ ] `conftest.py`
-- [ ] `01_eda.ipynb`
-- [ ] `02_model_experiments.ipynb`
-- [ ] `github/workflows/ci.yml`
+## 👤 Author
 
+**Brian Stratton**
+Senior AI Engineer | Data Engineer | Doctoral Researcher, UMD Smith
+[LinkedIn](https://www.linkedin.com/in/briankstratton/) | [GitHub](https://github.com/BrianKeith2027)
+
+## 📄 License
+
+MIT. See [LICENSE](LICENSE).
